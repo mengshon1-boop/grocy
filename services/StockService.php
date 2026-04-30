@@ -122,6 +122,16 @@ class StockService extends BaseService
 			throw new \Exception('Amount can\'t be <= 0');
 		}
 
+		if ($bestBeforeDate !== null && !IsIsoDate($bestBeforeDate))
+		{
+			throw new \Exception('Best before date is not a valid ISO date (Y-m-d)');
+		}
+
+		if ($purchasedDate !== null && !IsIsoDate($purchasedDate))
+		{
+			throw new \Exception('Purchased date is not a valid ISO date (Y-m-d)');
+		}
+
 		$productDetails = (object)$this->GetProductDetails($productId);
 
 		// Tare weight handling
@@ -186,16 +196,72 @@ class StockService extends BaseService
 				$transactionId = uniqid();
 			}
 
-			if ($stockLabelType == 2)
+			DatabaseService::GetInstance()->GetDbConnectionRaw()->beginTransaction();
+			try
 			{
-				// Label per unit => single stock entry per unit
-
-				for ($i = 1; $i <= $amount; $i++)
+				if ($stockLabelType == 2)
 				{
-					$stockId = uniqid('x');
+					// Label per unit => single stock entry per unit
+
+					for ($i = 1; $i <= $amount; $i++)
+					{
+						$stockId = uniqid('x');
+						$logRow = $this->DB->stock_log()->createRow([
+							'product_id' => $productId,
+							'amount' => 1,
+							'best_before_date' => $bestBeforeDate,
+							'purchased_date' => $purchasedDate,
+							'stock_id' => $stockId,
+							'transaction_type' => $transactionType,
+							'price' => $price,
+							'location_id' => $locationId,
+							'transaction_id' => $transactionId,
+							'shopping_location_id' => $shoppingLocationId,
+							'user_id' => GROCY_USER_ID,
+							'note' => $note
+						]);
+						$logRow->save();
+
+						$stockRow = $this->DB->stock()->createRow([
+							'product_id' => $productId,
+							'amount' => 1,
+							'best_before_date' => $bestBeforeDate,
+							'purchased_date' => $purchasedDate,
+							'stock_id' => $stockId,
+							'price' => $price,
+							'location_id' => $locationId,
+							'shopping_location_id' => $shoppingLocationId,
+							'note' => $note
+						]);
+						$stockRow->save();
+
+						if (GROCY_FEATURE_FLAG_LABEL_PRINTER && GROCY_LABEL_PRINTER_RUN_SERVER)
+						{
+							$webhookData = array_merge([
+								'product' => $productDetails->product->name,
+								'grocycode' => (string)(new Grocycode(Grocycode::PRODUCT, $productId, [$stockId])),
+								'details' => $productDetails,
+								'stock_entry' => $stockRow,
+							], GROCY_LABEL_PRINTER_PARAMS);
+
+							if (GROCY_FEATURE_FLAG_STOCK_BEST_BEFORE_DATE_TRACKING)
+							{
+								$webhookData['due_date'] = LocalizationService::GetInstance()->__t('DD') . ': ' . $bestBeforeDate;
+							}
+
+							$runner = new WebhookRunner();
+							$runner->run(GROCY_LABEL_PRINTER_WEBHOOK, $webhookData, GROCY_LABEL_PRINTER_HOOK_JSON);
+						}
+					}
+				}
+				else
+				{
+					// No or single label => one stock entry
+
+					$stockId = uniqid();
 					$logRow = $this->DB->stock_log()->createRow([
 						'product_id' => $productId,
-						'amount' => 1,
+						'amount' => $amount,
 						'best_before_date' => $bestBeforeDate,
 						'purchased_date' => $purchasedDate,
 						'stock_id' => $stockId,
@@ -211,7 +277,7 @@ class StockService extends BaseService
 
 					$stockRow = $this->DB->stock()->createRow([
 						'product_id' => $productId,
-						'amount' => 1,
+						'amount' => $amount,
 						'best_before_date' => $bestBeforeDate,
 						'purchased_date' => $purchasedDate,
 						'stock_id' => $stockId,
@@ -222,7 +288,7 @@ class StockService extends BaseService
 					]);
 					$stockRow->save();
 
-					if (GROCY_FEATURE_FLAG_LABEL_PRINTER && GROCY_LABEL_PRINTER_RUN_SERVER)
+					if ($stockLabelType == 1 && GROCY_FEATURE_FLAG_LABEL_PRINTER && GROCY_LABEL_PRINTER_RUN_SERVER)
 					{
 						$webhookData = array_merge([
 							'product' => $productDetails->product->name,
@@ -240,63 +306,17 @@ class StockService extends BaseService
 						$runner->run(GROCY_LABEL_PRINTER_WEBHOOK, $webhookData, GROCY_LABEL_PRINTER_HOOK_JSON);
 					}
 				}
+
+				$this->CompactStockEntries($productId);
+
+				DatabaseService::GetInstance()->GetDbConnectionRaw()->commit();
+				return $transactionId;
 			}
-			else
+			catch (\Exception $ex)
 			{
-				// No or single label => one stock entry
-
-				$stockId = uniqid();
-				$logRow = $this->DB->stock_log()->createRow([
-					'product_id' => $productId,
-					'amount' => $amount,
-					'best_before_date' => $bestBeforeDate,
-					'purchased_date' => $purchasedDate,
-					'stock_id' => $stockId,
-					'transaction_type' => $transactionType,
-					'price' => $price,
-					'location_id' => $locationId,
-					'transaction_id' => $transactionId,
-					'shopping_location_id' => $shoppingLocationId,
-					'user_id' => GROCY_USER_ID,
-					'note' => $note
-				]);
-				$logRow->save();
-
-				$stockRow = $this->DB->stock()->createRow([
-					'product_id' => $productId,
-					'amount' => $amount,
-					'best_before_date' => $bestBeforeDate,
-					'purchased_date' => $purchasedDate,
-					'stock_id' => $stockId,
-					'price' => $price,
-					'location_id' => $locationId,
-					'shopping_location_id' => $shoppingLocationId,
-					'note' => $note
-				]);
-				$stockRow->save();
-
-				if ($stockLabelType == 1 && GROCY_FEATURE_FLAG_LABEL_PRINTER && GROCY_LABEL_PRINTER_RUN_SERVER)
-				{
-					$webhookData = array_merge([
-						'product' => $productDetails->product->name,
-						'grocycode' => (string)(new Grocycode(Grocycode::PRODUCT, $productId, [$stockId])),
-						'details' => $productDetails,
-						'stock_entry' => $stockRow,
-					], GROCY_LABEL_PRINTER_PARAMS);
-
-					if (GROCY_FEATURE_FLAG_STOCK_BEST_BEFORE_DATE_TRACKING)
-					{
-						$webhookData['due_date'] = LocalizationService::GetInstance()->__t('DD') . ': ' . $bestBeforeDate;
-					}
-
-					$runner = new WebhookRunner();
-					$runner->run(GROCY_LABEL_PRINTER_WEBHOOK, $webhookData, GROCY_LABEL_PRINTER_HOOK_JSON);
-				}
+				DatabaseService::GetInstance()->GetDbConnectionRaw()->rollback();
+				throw $ex;
 			}
-
-			$this->CompactStockEntries($productId);
-
-			return $transactionId;
 		}
 		else
 		{
@@ -427,97 +447,107 @@ class StockService extends BaseService
 				$transactionId = uniqid();
 			}
 
-			foreach ($potentialStockEntries as $stockEntry)
+			DatabaseService::GetInstance()->GetDbConnectionRaw()->beginTransaction();
+			try
 			{
-				if ($amount == 0)
+				foreach ($potentialStockEntries as $stockEntry)
 				{
-					break;
-				}
-
-				if ($allowSubproductSubstitution && $stockEntry->product_id != $productId)
-				{
-					// A sub product will be used -> use QU conversions
-					$subProduct = $this->DB->products($stockEntry->product_id);
-					$conversion = $this->DB->cache__quantity_unit_conversions_resolved()->where('product_id = :1 AND from_qu_id = :2 AND to_qu_id = :3', $stockEntry->product_id, $productDetails->product->qu_id_stock, $subProduct->qu_id_stock)->fetch();
-					if ($conversion != null)
+					if ($amount == 0)
 					{
-						$amount = $amount * $conversion->factor;
+						break;
+					}
+
+					if ($allowSubproductSubstitution && $stockEntry->product_id != $productId)
+					{
+						// A sub product will be used -> use QU conversions
+						$subProduct = $this->DB->products($stockEntry->product_id);
+						$conversion = $this->DB->cache__quantity_unit_conversions_resolved()->where('product_id = :1 AND from_qu_id = :2 AND to_qu_id = :3', $stockEntry->product_id, $productDetails->product->qu_id_stock, $subProduct->qu_id_stock)->fetch();
+						if ($conversion != null)
+						{
+							$amount = $amount * $conversion->factor;
+						}
+					}
+
+					if ($amount >= $stockEntry->amount)
+					{
+						// Take the whole stock entry
+						$logRow = $this->DB->stock_log()->createRow([
+							'product_id' => $stockEntry->product_id,
+							'amount' => $stockEntry->amount * -1,
+							'best_before_date' => $stockEntry->best_before_date,
+							'purchased_date' => $stockEntry->purchased_date,
+							'used_date' => date('Y-m-d'),
+							'spoiled' => $spoiled,
+							'stock_id' => $stockEntry->stock_id,
+							'transaction_type' => $transactionType,
+							'price' => $stockEntry->price,
+							'opened_date' => $stockEntry->opened_date,
+							'recipe_id' => $recipeId,
+							'transaction_id' => $transactionId,
+							'user_id' => GROCY_USER_ID,
+							'location_id' => $stockEntry->location_id,
+							'note' => $stockEntry->note,
+							'shopping_location_id' => $stockEntry->shopping_location_id
+						]);
+						$logRow->save();
+
+						$stockEntry->delete();
+
+						$amount -= $stockEntry->amount;
+
+						if ($allowSubproductSubstitution && $stockEntry->product_id != $productId && $conversion != null)
+						{
+							// A sub product with QU conversions was used
+							// => Convert the rest amount back to be based on the original (parent) product for the next round
+							$amount = $amount / $conversion->factor;
+						}
+					}
+					else
+					{
+						// Stock entry amount is > than needed amount -> split the stock entry resp. update the amount
+						$restStockAmount = $stockEntry->amount - $amount;
+
+						$logRow = $this->DB->stock_log()->createRow([
+							'product_id' => $stockEntry->product_id,
+							'amount' => $amount * -1,
+							'best_before_date' => $stockEntry->best_before_date,
+							'purchased_date' => $stockEntry->purchased_date,
+							'used_date' => date('Y-m-d'),
+							'spoiled' => $spoiled,
+							'stock_id' => $stockEntry->stock_id,
+							'transaction_type' => $transactionType,
+							'price' => $stockEntry->price,
+							'opened_date' => $stockEntry->opened_date,
+							'recipe_id' => $recipeId,
+							'transaction_id' => $transactionId,
+							'user_id' => GROCY_USER_ID,
+							'location_id' => $stockEntry->location_id,
+							'note' => $stockEntry->note,
+							'shopping_location_id' => $stockEntry->shopping_location_id
+						]);
+						$logRow->save();
+
+						$stockEntry->update([
+							'amount' => $restStockAmount
+						]);
+
+						$amount = 0;
 					}
 				}
 
-				if ($amount >= $stockEntry->amount)
+				if (boolval(UsersService::GetInstance()->GetUserSetting(GROCY_USER_ID, 'shopping_list_auto_add_below_min_stock_amount')))
 				{
-					// Take the whole stock entry
-					$logRow = $this->DB->stock_log()->createRow([
-						'product_id' => $stockEntry->product_id,
-						'amount' => $stockEntry->amount * -1,
-						'best_before_date' => $stockEntry->best_before_date,
-						'purchased_date' => $stockEntry->purchased_date,
-						'used_date' => date('Y-m-d'),
-						'spoiled' => $spoiled,
-						'stock_id' => $stockEntry->stock_id,
-						'transaction_type' => $transactionType,
-						'price' => $stockEntry->price,
-						'opened_date' => $stockEntry->opened_date,
-						'recipe_id' => $recipeId,
-						'transaction_id' => $transactionId,
-						'user_id' => GROCY_USER_ID,
-						'location_id' => $stockEntry->location_id,
-						'note' => $stockEntry->note,
-						'shopping_location_id' => $stockEntry->shopping_location_id
-					]);
-					$logRow->save();
-
-					$stockEntry->delete();
-
-					$amount -= $stockEntry->amount;
-
-					if ($allowSubproductSubstitution && $stockEntry->product_id != $productId && $conversion != null)
-					{
-						// A sub product with QU conversions was used
-						// => Convert the rest amount back to be based on the original (parent) product for the next round
-						$amount = $amount / $conversion->factor;
-					}
+					$this->AddMissingProductsToShoppingList(UsersService::GetInstance()->GetUserSetting(GROCY_USER_ID, 'shopping_list_auto_add_below_min_stock_amount_list_id'));
 				}
-				else
-				{
-					// Stock entry amount is > than needed amount -> split the stock entry resp. update the amount
-					$restStockAmount = $stockEntry->amount - $amount;
 
-					$logRow = $this->DB->stock_log()->createRow([
-						'product_id' => $stockEntry->product_id,
-						'amount' => $amount * -1,
-						'best_before_date' => $stockEntry->best_before_date,
-						'purchased_date' => $stockEntry->purchased_date,
-						'used_date' => date('Y-m-d'),
-						'spoiled' => $spoiled,
-						'stock_id' => $stockEntry->stock_id,
-						'transaction_type' => $transactionType,
-						'price' => $stockEntry->price,
-						'opened_date' => $stockEntry->opened_date,
-						'recipe_id' => $recipeId,
-						'transaction_id' => $transactionId,
-						'user_id' => GROCY_USER_ID,
-						'location_id' => $stockEntry->location_id,
-						'note' => $stockEntry->note,
-						'shopping_location_id' => $stockEntry->shopping_location_id
-					]);
-					$logRow->save();
-
-					$stockEntry->update([
-						'amount' => $restStockAmount
-					]);
-
-					$amount = 0;
-				}
+				DatabaseService::GetInstance()->GetDbConnectionRaw()->commit();
+				return $transactionId;
 			}
-
-			if (boolval(UsersService::GetInstance()->GetUserSetting(GROCY_USER_ID, 'shopping_list_auto_add_below_min_stock_amount')))
+			catch (\Exception $ex)
 			{
-				$this->AddMissingProductsToShoppingList(UsersService::GetInstance()->GetUserSetting(GROCY_USER_ID, 'shopping_list_auto_add_below_min_stock_amount_list_id'));
+				DatabaseService::GetInstance()->GetDbConnectionRaw()->rollback();
+				throw $ex;
 			}
-
-			return $transactionId;
 		}
 		else
 		{
@@ -1485,99 +1515,59 @@ class StockService extends BaseService
 
 	public function UndoBooking($bookingId, $skipCorrelatedBookings = false)
 	{
-		$logRow = $this->DB->stock_log()->where('id = :1 AND undone = 0', $bookingId)->fetch();
-		if ($logRow == null)
+		DatabaseService::GetInstance()->GetDbConnectionRaw()->beginTransaction();
+		try
 		{
-			throw new \Exception('Booking does not exist or was already undone');
-		}
-
-		// Undo all correlated bookings first, in order from newest first to the oldest
-		if (!$skipCorrelatedBookings && !empty($logRow->correlation_id))
-		{
-			$correlatedBookings = $this->DB->stock_log()->where('undone = 0 AND correlation_id = :1', $logRow->correlation_id)->orderBy('id', 'DESC')->fetchAll();
-			foreach ($correlatedBookings as $correlatedBooking)
+			$logRow = $this->DB->stock_log()->where('id = :1 AND undone = 0', $bookingId)->fetch();
+			if ($logRow == null)
 			{
-				$this->UndoBooking($correlatedBooking->id, true);
-			}
-
-			return;
-		}
-
-		$hasSubsequentBookings = $this->DB->stock_log()->where('stock_id = :1 AND id != :2 AND (correlation_id IS NOT NULL OR correlation_id != :3) AND id > :2 AND undone = 0', $logRow->stock_id, $logRow->id, $logRow->correlation_id)->count() > 0;
-		if ($hasSubsequentBookings)
-		{
-			throw new \Exception('Booking has subsequent dependent bookings, undo not possible');
-		}
-
-		if ($logRow->transaction_type === self::TRANSACTION_TYPE_PURCHASE || ($logRow->transaction_type === self::TRANSACTION_TYPE_INVENTORY_CORRECTION && $logRow->amount > 0))
-		{
-			// Remove corresponding stock entry
-			$stockRows = $this->DB->stock()->where('stock_id', $logRow->stock_id);
-			$stockRows->delete();
-
-			// Update log entry
-			$logRow->update([
-				'undone' => 1,
-				'undone_timestamp' => date('Y-m-d H:i:s')
-			]);
-		}
-		elseif ($logRow->transaction_type === self::TRANSACTION_TYPE_CONSUME || ($logRow->transaction_type === self::TRANSACTION_TYPE_INVENTORY_CORRECTION && $logRow->amount < 0))
-		{
-			// Add corresponding amount back to stock
-			$stockRow = $this->DB->stock()->createRow([
-				'product_id' => $logRow->product_id,
-				'amount' => $logRow->amount * -1,
-				'best_before_date' => $logRow->best_before_date,
-				'purchased_date' => $logRow->purchased_date,
-				'stock_id' => $logRow->stock_id,
-				'price' => $logRow->price,
-				'opened_date' => $logRow->opened_date,
-				'open' => $logRow->opened_date !== null,
-				'location_id' => $logRow->location_id,
-				'note' => $logRow->note,
-				'shopping_location_id' => $logRow->shopping_location_id
-			]);
-			$stockRow->save();
-
-			// Update log entry
-			$logRow->update([
-				'undone' => 1,
-				'undone_timestamp' => date('Y-m-d H:i:s')
-			]);
-		}
-		elseif ($logRow->transaction_type === self::TRANSACTION_TYPE_TRANSFER_TO)
-		{
-			$stockRow = $this->DB->stock()->where('stock_id = :1 AND location_id = :2', $logRow->stock_id, $logRow->location_id)->fetch();
-			if ($stockRow === null)
-			{
+				DatabaseService::GetInstance()->GetDbConnectionRaw()->rollback();
 				throw new \Exception('Booking does not exist or was already undone');
 			}
 
-			$newAmount = $stockRow->amount - $logRow->amount;
-			if ($newAmount == 0)
+			// Undo all correlated bookings first, in order from newest first to the oldest
+			if (!$skipCorrelatedBookings && !empty($logRow->correlation_id))
 			{
-				$stockRow->delete();
-			}
-			else
-			{
-				// Remove corresponding amount back to stock
-				$stockRow->update([
-					'amount' => $newAmount
-				]);
+				$correlatedBookings = $this->DB->stock_log()->where('undone = 0 AND correlation_id = :1', $logRow->correlation_id)->orderBy('id', 'DESC')->fetchAll();
+				foreach ($correlatedBookings as $correlatedBooking)
+				{
+					$this->UndoBooking($correlatedBooking->id, true);
+				}
+
+				DatabaseService::GetInstance()->GetDbConnectionRaw()->commit();
+				return;
 			}
 
-			// Update log entry
-			$logRow->update([
-				'undone' => 1,
-				'undone_timestamp' => date('Y-m-d H:i:s')
-			]);
-		}
-		elseif ($logRow->transaction_type === self::TRANSACTION_TYPE_TRANSFER_FROM)
-		{
-			// Add corresponding amount back to stock
-			$stockRow = $this->DB->stock()->where('stock_id = :1 AND location_id = :2', $logRow->stock_id, $logRow->location_id)->fetch();
-			if ($stockRow === null)
+			$hasSubsequentBookings = $this->DB->stock_log()->where('stock_id = :1 AND id != :2 AND (correlation_id IS NOT NULL OR correlation_id != :3) AND id > :2 AND undone = 0', $logRow->stock_id, $logRow->id, $logRow->correlation_id)->count() > 0;
+			if ($hasSubsequentBookings)
 			{
+				DatabaseService::GetInstance()->GetDbConnectionRaw()->rollback();
+				throw new \Exception('Booking has subsequent dependent bookings, undo not possible');
+			}
+
+			if ($logRow->transaction_type === self::TRANSACTION_TYPE_PURCHASE || ($logRow->transaction_type === self::TRANSACTION_TYPE_INVENTORY_CORRECTION && $logRow->amount > 0))
+			{
+				// Remove corresponding stock entry
+				$stockRows = $this->DB->stock()->where('stock_id', $logRow->stock_id);
+				$stockRows->delete();
+
+				// Update log entry
+				$logRow->update([
+					'undone' => 1,
+					'undone_timestamp' => date('Y-m-d H:i:s')
+				]);
+			}
+			elseif ($logRow->transaction_type === self::TRANSACTION_TYPE_CONSUME || ($logRow->transaction_type === self::TRANSACTION_TYPE_INVENTORY_CORRECTION && $logRow->amount < 0))
+			{
+				// Check if this stock_id already exists in stock (prevent duplicate undo)
+				$existingStock = $this->DB->stock()->where('stock_id = :1', $logRow->stock_id)->fetch();
+				if ($existingStock !== null)
+				{
+					DatabaseService::GetInstance()->GetDbConnectionRaw()->rollback();
+					throw new \Exception('Booking does not exist or was already undone');
+				}
+
+				// Add corresponding amount back to stock
 				$stockRow = $this->DB->stock()->createRow([
 					'product_id' => $logRow->product_id,
 					'amount' => $logRow->amount * -1,
@@ -1586,100 +1576,189 @@ class StockService extends BaseService
 					'stock_id' => $logRow->stock_id,
 					'price' => $logRow->price,
 					'opened_date' => $logRow->opened_date,
+					'open' => $logRow->opened_date !== null,
+					'location_id' => $logRow->location_id,
 					'note' => $logRow->note,
 					'shopping_location_id' => $logRow->shopping_location_id
 				]);
 				$stockRow->save();
+
+				// Update log entry
+				$logRow->update([
+					'undone' => 1,
+					'undone_timestamp' => date('Y-m-d H:i:s')
+				]);
+			}
+			elseif ($logRow->transaction_type === self::TRANSACTION_TYPE_TRANSFER_TO)
+			{
+				$stockRow = $this->DB->stock()->where('stock_id = :1 AND location_id = :2', $logRow->stock_id, $logRow->location_id)->fetch();
+				if ($stockRow === null)
+				{
+					DatabaseService::GetInstance()->GetDbConnectionRaw()->rollback();
+					throw new \Exception('Booking does not exist or was already undone');
+				}
+
+				$newAmount = $stockRow->amount - $logRow->amount;
+				if ($newAmount == 0)
+				{
+					$stockRow->delete();
+				}
+				else
+				{
+					// Remove corresponding amount back to stock
+					$stockRow->update([
+						'amount' => $newAmount
+					]);
+				}
+
+				// Update log entry
+				$logRow->update([
+					'undone' => 1,
+					'undone_timestamp' => date('Y-m-d H:i:s')
+				]);
+			}
+			elseif ($logRow->transaction_type === self::TRANSACTION_TYPE_TRANSFER_FROM)
+			{
+				// Add corresponding amount back to stock
+				$stockRow = $this->DB->stock()->where('stock_id = :1 AND location_id = :2', $logRow->stock_id, $logRow->location_id)->fetch();
+				if ($stockRow === null)
+				{
+					$stockRow = $this->DB->stock()->createRow([
+						'product_id' => $logRow->product_id,
+						'amount' => $logRow->amount * -1,
+						'best_before_date' => $logRow->best_before_date,
+						'purchased_date' => $logRow->purchased_date,
+						'stock_id' => $logRow->stock_id,
+						'price' => $logRow->price,
+						'opened_date' => $logRow->opened_date,
+						'note' => $logRow->note,
+						'shopping_location_id' => $logRow->shopping_location_id
+					]);
+					$stockRow->save();
+				}
+				else
+				{
+					$stockRow->update([
+						'amount' => $stockRow->amount - $logRow->amount
+					]);
+				}
+
+				// Update log entry
+				$logRow->update([
+					'undone' => 1,
+					'undone_timestamp' => date('Y-m-d H:i:s')
+				]);
+			}
+			elseif ($logRow->transaction_type === self::TRANSACTION_TYPE_PRODUCT_OPENED)
+			{
+				// Remove opened flag from corresponding stock entry
+				$stockRows = $this->DB->stock()->where('stock_id = :1 AND amount = :2 AND purchased_date = :3', $logRow->stock_id, $logRow->amount, $logRow->purchased_date)->limit(1);
+				$stockRows->update([
+					'open' => 0,
+					'opened_date' => null,
+					'best_before_date' => $logRow->best_before_date // Is only relevant when the product has "Default due days after opened", but also doesn't hurt for other products
+				]);
+
+				// Update log entry
+				$logRow->update([
+					'undone' => 1,
+					'undone_timestamp' => date('Y-m-d H:i:s')
+				]);
+			}
+			elseif ($logRow->transaction_type === self::TRANSACTION_TYPE_STOCK_EDIT_NEW)
+			{
+				// Update log entry, no action needed
+				$logRow->update([
+					'undone' => 1,
+					'undone_timestamp' => date('Y-m-d H:i:s')
+				]);
+			}
+			elseif ($logRow->transaction_type === self::TRANSACTION_TYPE_STOCK_EDIT_OLD)
+			{
+				// Make sure there is a stock row still
+				$stockRow = $this->DB->stock()->where('id = :1', $logRow->stock_row_id)->fetch();
+
+				if ($stockRow == null)
+				{
+					DatabaseService::GetInstance()->GetDbConnectionRaw()->rollback();
+					throw new \Exception('Booking does not exist or was already undone');
+				}
+
+				$openedDate = $logRow->opened_date;
+				$open = true;
+				if ($openedDate == null)
+				{
+					$open = false;
+				}
+
+				$stockRow->update([
+					'amount' => $logRow->amount,
+					'best_before_date' => $logRow->best_before_date,
+					'purchased_date' => $logRow->purchased_date,
+					'price' => $logRow->price,
+					'location_id' => $logRow->location_id,
+					'open' => $open,
+					'opened_date' => $openedDate,
+					'note' => $logRow->note
+				]);
+
+				// Update log entry
+				$logRow->update([
+					'undone' => 1,
+					'undone_timestamp' => date('Y-m-d H:i:s')
+				]);
 			}
 			else
 			{
-				$stockRow->update([
-					'amount' => $stockRow->amount - $logRow->amount
-				]);
+				DatabaseService::GetInstance()->GetDbConnectionRaw()->rollback();
+				throw new \Exception('This booking cannot be undone');
 			}
 
-			// Update log entry
-			$logRow->update([
-				'undone' => 1,
-				'undone_timestamp' => date('Y-m-d H:i:s')
-			]);
+			DatabaseService::GetInstance()->GetDbConnectionRaw()->commit();
 		}
-		elseif ($logRow->transaction_type === self::TRANSACTION_TYPE_PRODUCT_OPENED)
+		catch (\Exception $ex)
 		{
-			// Remove opened flag from corresponding stock entry
-			$stockRows = $this->DB->stock()->where('stock_id = :1 AND amount = :2 AND purchased_date = :3', $logRow->stock_id, $logRow->amount, $logRow->purchased_date)->limit(1);
-			$stockRows->update([
-				'open' => 0,
-				'opened_date' => null,
-				'best_before_date' => $logRow->best_before_date // Is only relevant when the product has "Default due days after opened", but also doesn't hurt for other products
-			]);
-
-			// Update log entry
-			$logRow->update([
-				'undone' => 1,
-				'undone_timestamp' => date('Y-m-d H:i:s')
-			]);
-		}
-		elseif ($logRow->transaction_type === self::TRANSACTION_TYPE_STOCK_EDIT_NEW)
-		{
-			// Update log entry, no action needed
-			$logRow->update([
-				'undone' => 1,
-				'undone_timestamp' => date('Y-m-d H:i:s')
-			]);
-		}
-		elseif ($logRow->transaction_type === self::TRANSACTION_TYPE_STOCK_EDIT_OLD)
-		{
-			// Make sure there is a stock row still
-			$stockRow = $this->DB->stock()->where('id = :1', $logRow->stock_row_id)->fetch();
-
-			if ($stockRow == null)
+			try
 			{
-				throw new \Exception('Booking does not exist or was already undone');
+				DatabaseService::GetInstance()->GetDbConnectionRaw()->rollback();
 			}
-
-			$openedDate = $logRow->opened_date;
-			$open = true;
-			if ($openedDate == null)
+			catch (\Exception)
 			{
-				$open = false;
 			}
-
-			$stockRow->update([
-				'amount' => $logRow->amount,
-				'best_before_date' => $logRow->best_before_date,
-				'purchased_date' => $logRow->purchased_date,
-				'price' => $logRow->price,
-				'location_id' => $logRow->location_id,
-				'open' => $open,
-				'opened_date' => $openedDate,
-				'note' => $logRow->note
-			]);
-
-			// Update log entry
-			$logRow->update([
-				'undone' => 1,
-				'undone_timestamp' => date('Y-m-d H:i:s')
-			]);
-		}
-		else
-		{
-			throw new \Exception('This booking cannot be undone');
+			throw $ex;
 		}
 	}
 
 	public function UndoTransaction($transactionId)
 	{
-		$transactionBookings = $this->DB->stock_log()->where('undone = 0 AND transaction_id = :1', $transactionId)->orderBy('id', 'DESC')->fetchAll();
-
-		if (count($transactionBookings) === 0)
+		DatabaseService::GetInstance()->GetDbConnectionRaw()->beginTransaction();
+		try
 		{
-			throw new \Exception('This transaction was not found or already undone');
+			$transactionBookings = $this->DB->stock_log()->where('undone = 0 AND transaction_id = :1', $transactionId)->orderBy('id', 'DESC')->fetchAll();
+
+			if (count($transactionBookings) === 0)
+			{
+				DatabaseService::GetInstance()->GetDbConnectionRaw()->rollback();
+				throw new \Exception('This transaction was not found or already undone');
+			}
+
+			foreach ($transactionBookings as $transactionBooking)
+			{
+				$this->UndoBooking($transactionBooking->id, true);
+			}
+
+			DatabaseService::GetInstance()->GetDbConnectionRaw()->commit();
 		}
-
-		foreach ($transactionBookings as $transactionBooking)
+		catch (\Exception $ex)
 		{
-			$this->UndoBooking($transactionBooking->id, true);
+			try
+			{
+				DatabaseService::GetInstance()->GetDbConnectionRaw()->rollback();
+			}
+			catch (\Exception)
+			{
+			}
+			throw $ex;
 		}
 	}
 
