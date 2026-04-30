@@ -17,9 +17,6 @@
 		"webman/blade": "^1.5",
 		"ramsey/uuid": "^4.9"
 	},
-	"require-dev": {
-		"phpunit/phpunit": "^11.0"
-	},
 	"repositories": [
 		{
 			"type": "vcs",
@@ -40,11 +37,6 @@
 		"files": [
 			"helpers/extensions.php"
 		]
-	},
-	"autoload-dev": {
-		"psr-4": {
-			"Grocy\\Tests\\": "tests/"
-		}
 	},
 	"config": {
 		"vendor-dir": "packages",
