@@ -122,6 +122,16 @@ class StockService extends BaseService
 			throw new \Exception('Amount can\'t be <= 0');
 		}
 
+		if ($bestBeforeDate !== null && !IsIsoDate($bestBeforeDate))
+		{
+			throw new \Exception('Best before date is not a valid ISO date (Y-m-d)');
+		}
+
+		if ($purchasedDate !== null && !IsIsoDate($purchasedDate))
+		{
+			throw new \Exception('Purchased date is not a valid ISO date (Y-m-d)');
+		}
+
 		$productDetails = (object)$this->GetProductDetails($productId);
 
 		// Tare weight handling
@@ -295,7 +305,6 @@ class StockService extends BaseService
 			}
 
 			$this->CompactStockEntries($productId);
-
 			return $transactionId;
 		}
 		else
@@ -1523,21 +1532,34 @@ class StockService extends BaseService
 		}
 		elseif ($logRow->transaction_type === self::TRANSACTION_TYPE_CONSUME || ($logRow->transaction_type === self::TRANSACTION_TYPE_INVENTORY_CORRECTION && $logRow->amount < 0))
 		{
-			// Add corresponding amount back to stock
-			$stockRow = $this->DB->stock()->createRow([
-				'product_id' => $logRow->product_id,
-				'amount' => $logRow->amount * -1,
-				'best_before_date' => $logRow->best_before_date,
-				'purchased_date' => $logRow->purchased_date,
-				'stock_id' => $logRow->stock_id,
-				'price' => $logRow->price,
-				'opened_date' => $logRow->opened_date,
-				'open' => $logRow->opened_date !== null,
-				'location_id' => $logRow->location_id,
-				'note' => $logRow->note,
-				'shopping_location_id' => $logRow->shopping_location_id
-			]);
-			$stockRow->save();
+			// Check if this stock_id already exists in stock (partial consume case)
+			$existingStock = $this->DB->stock()->where('stock_id = :1', $logRow->stock_id)->fetch();
+			if ($existingStock === null)
+			{
+				// Full consume: stock_id was deleted, create new record
+				$stockRow = $this->DB->stock()->createRow([
+					'product_id' => $logRow->product_id,
+					'amount' => $logRow->amount * -1,
+					'best_before_date' => $logRow->best_before_date,
+					'purchased_date' => $logRow->purchased_date,
+					'stock_id' => $logRow->stock_id,
+					'price' => $logRow->price,
+					'opened_date' => $logRow->opened_date,
+					'open' => $logRow->opened_date !== null,
+					'location_id' => $logRow->location_id,
+					'note' => $logRow->note,
+					'shopping_location_id' => $logRow->shopping_location_id
+				]);
+				$stockRow->save();
+			}
+			else
+			{
+				// Partial consume: stock_id still exists, update the amount
+				$newAmount = $existingStock->amount + ($logRow->amount * -1);
+				$existingStock->update([
+					'amount' => $newAmount
+				]);
+			}
 
 			// Update log entry
 			$logRow->update([
