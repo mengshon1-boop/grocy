@@ -31,15 +31,14 @@ class StockService extends BaseService
 			$product = $this->DB->products()->where('id', $missingProduct->id)->fetch();
 			$amountToAdd = round($missingProduct->amount_missing, 2);
 
-			$alreadyExistingEntry = $this->DB->shopping_list()->where('product_id', $missingProduct->id)->fetch();
+			$alreadyExistingEntry = $this->DB->shopping_list()->where('product_id = :1 AND shopping_list_id = :2', $missingProduct->id, $listId)->fetch();
 			if ($alreadyExistingEntry)
 			{
-				// Update
+				// Update: only update if the new amount is larger (never reduce the amount)
 				if ($alreadyExistingEntry->amount < $amountToAdd)
 				{
 					$alreadyExistingEntry->update([
-						'amount' => $amountToAdd,
-						'shopping_list_id' => $listId
+						'amount' => $amountToAdd
 					]);
 				}
 			}
@@ -65,16 +64,28 @@ class StockService extends BaseService
 		}
 
 		$overdueProducts = $this->GetDueProducts(-1);
+		$amountToAdd = 1;
 		foreach ($overdueProducts as $overdueProduct)
 		{
 			$product = $this->DB->products()->where('id', $overdueProduct->product_id)->fetch();
 
-			$alreadyExistingEntry = $this->DB->shopping_list()->where('product_id', $overdueProduct->product_id)->fetch();
-			if (!$alreadyExistingEntry)
+			$alreadyExistingEntry = $this->DB->shopping_list()->where('product_id = :1 AND shopping_list_id = :2', $overdueProduct->product_id, $listId)->fetch();
+			if ($alreadyExistingEntry)
 			{
+				// Update: only update if the new amount is larger (never reduce the amount)
+				if ($alreadyExistingEntry->amount < $amountToAdd)
+				{
+					$alreadyExistingEntry->update([
+						'amount' => $amountToAdd
+					]);
+				}
+			}
+			else
+			{
+				// Insert
 				$shoppinglistRow = $this->DB->shopping_list()->createRow([
 					'product_id' => $overdueProduct->product_id,
-					'amount' => 1,
+					'amount' => $amountToAdd,
 					'shopping_list_id' => $listId,
 					'qu_id' => $product->qu_id_purchase
 				]);
@@ -91,16 +102,28 @@ class StockService extends BaseService
 		}
 
 		$expiredProducts = $this->GetExpiredProducts();
+		$amountToAdd = 1;
 		foreach ($expiredProducts as $expiredProduct)
 		{
 			$product = $this->DB->products()->where('id', $expiredProduct->product_id)->fetch();
 
-			$alreadyExistingEntry = $this->DB->shopping_list()->where('product_id', $expiredProduct->product_id)->fetch();
-			if (!$alreadyExistingEntry)
+			$alreadyExistingEntry = $this->DB->shopping_list()->where('product_id = :1 AND shopping_list_id = :2', $expiredProduct->product_id, $listId)->fetch();
+			if ($alreadyExistingEntry)
 			{
+				// Update: only update if the new amount is larger (never reduce the amount)
+				if ($alreadyExistingEntry->amount < $amountToAdd)
+				{
+					$alreadyExistingEntry->update([
+						'amount' => $amountToAdd
+					]);
+				}
+			}
+			else
+			{
+				// Insert
 				$shoppinglistRow = $this->DB->shopping_list()->createRow([
 					'product_id' => $expiredProduct->product_id,
-					'amount' => 1,
+					'amount' => $amountToAdd,
 					'shopping_list_id' => $listId,
 					'qu_id' => $product->qu_id_purchase
 				]);
