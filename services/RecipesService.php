@@ -87,55 +87,42 @@ class RecipesService extends BaseService
 		$transactionId = uniqid();
 		$recipePositions = $this->DB->recipes_pos_resolved()->where('recipe_id', $recipeId)->fetchAll();
 
-		$recipe = $this->DB->recipes()->where('id = :1', $recipeId)->fetch();
-		$productId = $recipe->product_id;
-		$amount = $recipe->desired_servings;
-		$originalRecipeName = $recipe->name;
-		if ($recipe->type == self::RECIPE_TYPE_MEALPLAN_SHADOW)
-		{
-			// Use "Produces product" of the original recipe
-			$mealPlanEntry = $this->DB->meal_plan()->where('id = :1', explode('#', $recipe->name)[1])->fetch();
-			$recipe = $this->DB->recipes()->where('id = :1', $mealPlanEntry->recipe_id)->fetch();
-			$productId = $recipe->product_id;
-			$amount = $mealPlanEntry->recipe_servings;
-			$originalRecipeName = $recipe->name;
-		}
-
-		$producesProduct = !empty($productId);
-		$producesProductInfo = null;
-		if ($producesProduct)
-		{
-			$producesProductInfo = [
-				'productId' => $productId,
-				'amount' => $amount,
-				'recipeName' => $originalRecipeName
-			];
-		}
-
 		DatabaseService::GetInstance()->GetDbConnectionRaw()->beginTransaction();
 		try
 		{
 			foreach ($recipePositions as $recipePosition)
 			{
-				if ($recipePosition->only_check_single_unit_in_stock == 0)
+				if ($recipePosition->only_check_single_unit_in_stock == 0 && $recipePosition->stock_amount > 0)
 				{
-					if ($recipePosition->stock_amount < $recipePosition->recipe_amount)
+					$amount = $recipePosition->recipe_amount;
+					if ($recipePosition->stock_amount > 0 && $recipePosition->stock_amount < $recipePosition->recipe_amount)
 					{
-						throw new \Exception('Recipe ingredient ' . $recipePosition->product_name . ' is not in stock (need ' . $recipePosition->recipe_amount . ', have ' . $recipePosition->stock_amount . ')');
+						$amount = $recipePosition->stock_amount;
 					}
 
-					if ($recipePosition->stock_amount > 0)
-					{
-						StockService::GetInstance()->ConsumeProduct($recipePosition->product_id, $recipePosition->recipe_amount, false, StockService::TRANSACTION_TYPE_CONSUME, 'default', $recipeId, null, $transactionId, true, true);
-					}
+					StockService::GetInstance()->ConsumeProduct($recipePosition->product_id, $amount, false, StockService::TRANSACTION_TYPE_CONSUME, 'default', $recipeId, null, $transactionId, true, true);
 				}
 			}
 
-			if ($producesProduct && $producesProductInfo !== null)
+			$recipe = $this->DB->recipes()->where('id = :1', $recipeId)->fetch();
+			$productId = $recipe->product_id;
+			$amount = $recipe->desired_servings;
+			$originalRecipeName = $recipe->name;
+			if ($recipe->type == self::RECIPE_TYPE_MEALPLAN_SHADOW)
 			{
-				$product = $this->DB->products()->where('id = :1', $producesProductInfo['productId'])->fetch();
+				// Use "Produces product" of the original recipe
+				$mealPlanEntry = $this->DB->meal_plan()->where('id = :1', explode('#', $recipe->name)[1])->fetch();
+				$recipe = $this->DB->recipes()->where('id = :1', $mealPlanEntry->recipe_id)->fetch();
+				$productId = $recipe->product_id;
+				$amount = $mealPlanEntry->recipe_servings;
+				$originalRecipeName = $recipe->name;
+			}
+
+			if (!empty($productId))
+			{
+				$product = $this->DB->products()->where('id = :1', $productId)->fetch();
 				$recipeResolvedRow = $this->DB->recipes_resolved()->where('recipe_id = :1', $recipeId)->fetch();
-				StockService::GetInstance()->AddProduct($producesProductInfo['productId'], $producesProductInfo['amount'], null, StockService::TRANSACTION_TYPE_SELF_PRODUCTION, date('Y-m-d'), $recipeResolvedRow->costs_per_serving, null, null, $transactionId, $product->default_stock_label_type, true, $producesProductInfo['recipeName']);
+				StockService::GetInstance()->AddProduct($productId, $amount, null, StockService::TRANSACTION_TYPE_SELF_PRODUCTION, date('Y-m-d'), $recipeResolvedRow->costs_per_serving, null, null, $transactionId, $product->default_stock_label_type, true, $originalRecipeName);
 			}
 		}
 		catch (\Exception $ex)
