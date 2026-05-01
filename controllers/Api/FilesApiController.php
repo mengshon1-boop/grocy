@@ -28,7 +28,7 @@ class FilesApiController extends BaseApiController
 				throw new \Exception('Invalid filename');
 			}
 
-			FilesService::GetInstance()->DeleteFile($args['group'], $fileName);
+			FilesService::GetInstance()->DeleteFileIfNotReferenced($args['group'], $fileName);
 
 			return $this->EmptyApiResponse($response);
 		}
