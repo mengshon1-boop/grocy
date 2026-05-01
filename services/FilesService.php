@@ -75,6 +75,70 @@ class FilesService extends BaseService
 		return $filePathDownscaled;
 	}
 
+	public function CountFileReferences($group, $fileName)
+	{
+		$count = 0;
+
+		if ($group === 'equipmentmanuals')
+		{
+			$count = $this->DB->equipment()->where('instruction_manual_file_name = :1', $fileName)->count();
+		}
+		elseif ($group === 'productpictures')
+		{
+			$count = $this->DB->products()->where('picture_file_name = :1', $fileName)->count();
+		}
+		elseif ($group === 'userfiles')
+		{
+			$fileUserfieldTypes = [
+				UserfieldsService::USERFIELD_TYPE_FILE,
+				UserfieldsService::USERFIELD_TYPE_IMAGE
+			];
+
+			$fileFields = $this->DB->userfields()->where('type IN :1', $fileUserfieldTypes)->fetchAll();
+			$fileFieldIds = [];
+			foreach ($fileFields as $field)
+			{
+				$fileFieldIds[] = $field->id;
+			}
+
+			if (count($fileFieldIds) > 0)
+			{
+				$allValues = $this->DB->userfield_values()->where('field_id IN :1', $fileFieldIds)->fetchAll();
+				$encodedFileName = base64_encode($fileName);
+
+				foreach ($allValues as $valueRow)
+				{
+					if ($valueRow->value === null || $valueRow->value === '')
+					{
+						continue;
+					}
+
+					$parts = explode('_', $valueRow->value, 2);
+					if (count($parts) === 2)
+					{
+						$storedFile = base64_decode($parts[0]);
+						if ($storedFile === $fileName)
+						{
+							$count++;
+						}
+					}
+				}
+			}
+		}
+
+		return $count;
+	}
+
+	public function DeleteFileIfNotReferenced($group, $fileName)
+	{
+		if ($this->CountFileReferences($group, $fileName) === 0)
+		{
+			$this->DeleteFile($group, $fileName);
+			return true;
+		}
+		return false;
+	}
+
 	public function DeleteFile($group, $fileName)
 	{
 		$filePath = $this->GetFilePath($group, $fileName);
@@ -83,10 +147,8 @@ class FilesService extends BaseService
 		{
 			$fileNameWithoutExtension = pathinfo($filePath, PATHINFO_FILENAME);
 
-			// Then the file is an image
 			if (getimagesize($filePath) !== false)
 			{
-				// Also delete all corresponding "__downscaledto" files when deleting an image
 				$groupFolderPath = $this->StoragePath . '/' . $group;
 				$files = scandir($groupFolderPath);
 				foreach ($files as $file)
