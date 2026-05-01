@@ -17,13 +17,19 @@ class RecipesApiController extends BaseApiController
 
 		$requestBody = $this->GetParsedAndFilteredRequestBody($request);
 		$excludedProductIds = null;
+		$listId = 1;
 
 		if ($requestBody !== null && array_key_exists('excludedProductIds', $requestBody))
 		{
 			$excludedProductIds = $requestBody['excludedProductIds'];
 		}
 
-		RecipesService::GetInstance()->AddNotFulfilledProductsToShoppingList($args['recipeId'], $excludedProductIds);
+		if ($requestBody !== null && array_key_exists('listId', $requestBody) && !empty($requestBody['listId']) && is_numeric($requestBody['listId']))
+		{
+			$listId = intval($requestBody['listId']);
+		}
+
+		RecipesService::GetInstance()->AddNotFulfilledProductsToShoppingList($args['recipeId'], $excludedProductIds, $listId);
 		return $this->EmptyApiResponse($response);
 	}
 
