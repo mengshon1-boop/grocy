@@ -188,6 +188,15 @@ class ChoresService extends BaseService
 		}
 
 		$scheduledExecutionTime = $this->DB->chores_current()->where('chore_id = :1', $chore->id)->fetch()->next_estimated_execution_time;
+
+		$existingLog = $this->DB->chores_log()
+			->where('chore_id = :1 AND scheduled_execution_time = :2 AND undone = 0', $choreId, $scheduledExecutionTime)
+			->fetch();
+
+		if ($existingLog !== null) {
+			return $existingLog->id;
+		}
+
 		$logRow = $this->DB->chores_log()->createRow([
 			'chore_id' => $choreId,
 			'tracked_time' => $trackedTime,
