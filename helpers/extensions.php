@@ -223,6 +223,26 @@ function GetUserDisplayName($user)
 
 function IsValidFileName($fileName)
 {
+	if ($fileName === null || $fileName === '')
+	{
+		return false;
+	}
+
+	if (strpos($fileName, '..') !== false)
+	{
+		return false;
+	}
+
+	if (preg_match('=^[a-zA-Z]:=', $fileName))
+	{
+		return false;
+	}
+
+	if (strpos($fileName, '/') !== false || strpos($fileName, '\\') !== false)
+	{
+		return false;
+	}
+
 	if (preg_match('=^[^/?*;:{}\\\\]+\.[^/?*;:{}\\\\]+$=', $fileName))
 	{
 		return true;
